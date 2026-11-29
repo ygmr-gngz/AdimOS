@@ -79,6 +79,22 @@ async def meta_webhook(request: Request):
     return {"status": "ok"}
 
 
+_ATTACHMENT_LABELS = {
+    "image": "Fotoğraf", "video": "Video", "audio": "Ses mesajı", "file": "Dosya",
+    "share": "Paylaşım", "story_mention": "Hikâye bahsi", "reel": "Reels", "ig_reel": "Reels",
+}
+
+
+def _attachment_summary(message: dict) -> str:
+    """Metinsiz mesajlar (fotoğraf, ses, hikâye yanıtı…) panelde görünsün."""
+    parts = []
+    for item in message.get("attachments") or []:
+        label = _ATTACHMENT_LABELS.get(item.get("type", ""), "Ek")
+        url = (item.get("payload") or {}).get("url")
+        parts.append(f"[{label}] {url}" if url else f"[{label}]")
+    return "\n".join(parts)
+
+
 def _handle_messaging_event(messaging: dict) -> None:
     sender_id = messaging.get("sender", {}).get("id")
     recipient_id = messaging.get("recipient", {}).get("id")
@@ -87,8 +103,17 @@ def _handle_messaging_event(messaging: dict) -> None:
     message_id = message.get("mid", "")
     message_text = message.get("text", "")
 
+    if message.get("is_echo"):
+        logger.debug("[meta] echo (kendi gönderdiğimiz mesaj) atlandı")
+        return
+
+    attachment_only = False
+    if not message_text:
+        message_text = _attachment_summary(message)
+        attachment_only = bool(message_text)
+
     if not sender_id or not message_text or not message_id:
-        logger.debug(f"[meta] mesaj atlandı — sender={sender_id} text={bool(message_text)} mid={bool(message_id)}")
+        logger.info(f"[meta] mesaj atlandı — sender={sender_id} text={bool(message_text)} mid={bool(message_id)}")
         return
 
     logger.info(f"[meta] DM alındı — sender={sender_id} text={message_text[:60]!r}")
@@ -100,9 +125,48 @@ def _handle_messaging_event(messaging: dict) -> None:
             message_id=message_id,
             timestamp=timestamp,
             raw_payload=messaging,
+            auto_reply=not attachment_only,
         )
     except Exception as e:
         logger.error(f"[meta] DM işlenemedi: {e}", exc_info=True)
+
+
+# ── GET /meta/status — Panel için teşhis ─────────────────────
+
+@protected_router.get("/status")
+def dm_status():
+    """Instagram mesajları neden görünmüyor? — ayar ve tablo durumunu özetler."""
+    sb = get_supabase_client()
+    tables: dict[str, str] = {}
+    for table in ("chat_sessions", "chat_messages", "instagram_messages", "instagram_conversations"):
+        try:
+            sb.table(table).select("id").limit(1).execute()
+            tables[table] = "ok"
+        except Exception as exc:
+            tables[table] = f"hata: {str(exc)[:160]}"
+
+    last_inbound = None
+    instagram_sessions = 0
+    try:
+        rows = sb.table("instagram_messages").select("created_at").eq("direction", "inbound").order("created_at", desc=True).limit(1).execute().data or []
+        last_inbound = rows[0]["created_at"] if rows else None
+    except Exception:
+        pass
+    try:
+        instagram_sessions = sb.table("chat_sessions").select("id", count="exact").eq("source", "instagram").execute().count or 0
+    except Exception:
+        pass
+
+    token = settings.INSTAGRAM_ACCESS_TOKEN or settings.META_ACCESS_TOKEN
+    return {
+        "verify_token_set": bool(settings.META_VERIFY_TOKEN),
+        "access_token_set": bool(token),
+        "account_id_set": bool(settings.INSTAGRAM_BUSINESS_ACCOUNT_ID or settings.INSTAGRAM_BUSINESS_ID),
+        "dm_auto_reply_enabled": bool(settings.INSTAGRAM_DM_ENABLED),
+        "tables": tables,
+        "last_inbound_at": last_inbound,
+        "instagram_session_count": instagram_sessions,
+    }
 
 
 # ── POST /meta/test-dm-flow — Test (Protected) ───────────────

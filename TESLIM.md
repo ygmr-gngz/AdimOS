@@ -227,3 +227,15 @@ Instagram DM yanıtı yalnızca kullanıcının mesajından sonraki 24 saat içi
   video hazır olunca yayın için ayrıca onay istenir.
 - İçerik Otomasyonu sayfasındaki "Onayla" yalnızca durumu değiştirir; yayın kuyruğuna
   yalnızca Video Prodüksiyon sayfasındaki onay yazar.
+
+## FAZ 8 — Instagram mesaj görünürlüğü, video indirme, onay dayanıklılığı
+
+- `backend/migrations/021_instagram_dm_tables.sql` uygulanmalı: `instagram_messages` ve
+  `instagram_conversations` tablolarını (yoksa) oluşturur. Depoda bu tabloları kuran migration yoktu.
+- Metinsiz Instagram mesajları (fotoğraf, ses, paylaşım) artık `[Ses mesajı] <url>` biçiminde
+  kaydedilir; bot bunlara menü cevabı göndermez. Echo olayları atlanır.
+- `GET /api/v1/meta/status`: token/tablo durumu ve son gelen mesaj zamanı. `/mesajlar` sayfası
+  eksikleri üstte uyarı olarak gösterir ve 15 sn'de bir kendini yeniler.
+- Video önizlemesinde "Videoyu indir" düğmesi.
+- Video onayı, İçerik Otomasyonu kartı yazılamasa bile yayın kuyruğuna devam eder.
+- Seslendirme (OpenAI TTS) koduna dokunulmadı.

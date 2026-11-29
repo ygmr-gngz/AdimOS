@@ -186,6 +186,29 @@ function InfographicPreview({ storyboard }: { storyboard: Record<string, unknown
   )
 }
 
+// Video dosyası büyük ve farklı alan adında olabilir: önce blob ile indirmeyi
+// dener, tarayıcı izin vermezse dosyayı yeni sekmede açar (oradan kaydedilir).
+async function downloadVideo(url: string, filename: string): Promise<void> {
+  const safeName = filename.replace(/[\\/:*?"<>|]/g, '-')
+  const toastId = toast.loading('Video indiriliyor…')
+  try {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(String(res.status))
+    const objectUrl = URL.createObjectURL(await res.blob())
+    const a = document.createElement('a')
+    a.href = objectUrl
+    a.download = safeName
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(objectUrl)
+    toast.success('Video indirildi', { id: toastId })
+  } catch {
+    window.open(url, '_blank', 'noopener')
+    toast('Video yeni sekmede açıldı — oradan kaydedebilirsiniz', { id: toastId })
+  }
+}
+
 // ── Kart görselleri indirme ────────────────────────────────────
 // Supabase public URL'leri cross-origin olduğu için düz <a download> her
 // tarayıcıda indirmeyi garanti etmez — fetch → blob → geçici object URL
@@ -471,11 +494,23 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
                   </div>
                 )
             ) : job.video_url ? (
-              <video
-                src={job.video_url}
-                controls
-                style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 12 }}
-              />
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                <video
+                  src={job.video_url}
+                  controls
+                  style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 12 }}
+                />
+                <button
+                  onClick={() => downloadVideo(job.video_url!, `${job.title || 'video'}.mp4`)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600,
+                    color: '#0B2A4A', background: '#fff', border: '1px solid #cbd5e1',
+                    borderRadius: 8, padding: '8px 14px', cursor: 'pointer',
+                  }}
+                >
+                  <Download size={14} /> Videoyu indir
+                </button>
+              </div>
             ) : (
               <div style={{ textAlign: 'center', color: '#94a3b8' }}>
                 {['rendering', 'tts_generating', 'scripting', 'warmup_pinging'].includes(job.status) ? (
