@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import TopicSuggestions from '@/components/video/TopicSuggestions'
 import AppShell from '@/components/layout/AppShell'
 import Button from '@/components/ui/Button'
 import toast from 'react-hot-toast'
@@ -183,6 +184,29 @@ function InfographicPreview({ storyboard }: { storyboard: Record<string, unknown
       )}
     </div>
   )
+}
+
+// Video dosyası büyük ve farklı alan adında olabilir: önce blob ile indirmeyi
+// dener, tarayıcı izin vermezse dosyayı yeni sekmede açar (oradan kaydedilir).
+async function downloadVideo(url: string, filename: string): Promise<void> {
+  const safeName = filename.replace(/[\\/:*?"<>|]/g, '-')
+  const toastId = toast.loading('Video indiriliyor…')
+  try {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(String(res.status))
+    const objectUrl = URL.createObjectURL(await res.blob())
+    const a = document.createElement('a')
+    a.href = objectUrl
+    a.download = safeName
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(objectUrl)
+    toast.success('Video indirildi', { id: toastId })
+  } catch {
+    window.open(url, '_blank', 'noopener')
+    toast('Video yeni sekmede açıldı — oradan kaydedebilirsiniz', { id: toastId })
+  }
 }
 
 // ── Kart görselleri indirme ────────────────────────────────────
@@ -402,6 +426,8 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
     instagram_reels: !!job.video_url,
     instagram_carousel: !!job.publish_package?.card_stills?.length,
     instagram_single_image: false,
+    facebook_video: !!job.video_url,
+    facebook_post: false,
   })
 
   const handleRegenScene = async (scene: VideoScene) => {
@@ -468,11 +494,23 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
                   </div>
                 )
             ) : job.video_url ? (
-              <video
-                src={job.video_url}
-                controls
-                style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 12 }}
-              />
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                <video
+                  src={job.video_url}
+                  controls
+                  style={{ maxWidth: '100%', maxHeight: 500, borderRadius: 12 }}
+                />
+                <button
+                  onClick={() => downloadVideo(job.video_url!, `${job.title || 'video'}.mp4`)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600,
+                    color: '#0B2A4A', background: '#fff', border: '1px solid #cbd5e1',
+                    borderRadius: 8, padding: '8px 14px', cursor: 'pointer',
+                  }}
+                >
+                  <Download size={14} /> Videoyu indir
+                </button>
+              </div>
             ) : (
               <div style={{ textAlign: 'center', color: '#94a3b8' }}>
                 {['rendering', 'tts_generating', 'scripting', 'warmup_pinging'].includes(job.status) ? (
@@ -620,6 +658,8 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
                     ['instagram_reels', 'Instagram Reels', !!job.video_url],
                     ['instagram_carousel', 'Instagram Carousel', !!job.publish_package?.card_stills?.length],
                     ['instagram_single_image', 'Instagram Tek Görsel', !!job.publish_package?.summary_post],
+                    ['facebook_video', 'Facebook Video', !!job.video_url],
+                    ['facebook_post', 'Facebook Gönderi', !!job.publish_package?.card_stills?.length],
                   ] as const).map(([key, label, available]) => (
                     <label key={key} style={{ fontSize: 12, color: available ? '#334155' : '#94a3b8' }}>
                       <input
@@ -1428,12 +1468,21 @@ export default function VideoPage() {
 
   const handleApprove = async (job: VideoJob, selections: PublishSelections) => {
     try {
-      await videoService.approveJob(job.id, selections)
+      const result = await videoService.approveJob(job.id, selections)
+      const queued = result.queued_platforms ?? []
+      const facebookMissing = (selections.facebook_video || selections.facebook_post)
+        && result.queued_platforms !== undefined && !queued.some(p => p.startsWith('facebook'))
+      if (facebookMissing) {
+        toast.error('Facebook kuyruğa alınamadı — veritabanı güncellemesi (020) uygulanmamış olabilir', { duration: 8000 })
+      }
       toast.success('İçerik onaylandı — yayın kuyruğuna alındı')
       setPreviewJob(null)
       loadJobs()
-      setTimeout(() => router.push('/automation'), 1500)
-    } catch { toast.error('Onaylama başarısız') }
+      setTimeout(() => router.push('/publishing'), 1500)
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      toast.error(typeof detail === 'string' ? detail : 'Onaylama başarısız', { duration: 8000 })
+    }
   }
 
   const handleReject = async (job: VideoJob) => {
@@ -1478,6 +1527,8 @@ export default function VideoPage() {
             <Plus size={16} /> Yeni Video Görevi
           </Button>
         </div>
+
+        <TopicSuggestions onApproved={loadJobs} />
 
         {/* Özet kartlar */}
         {(pendingReview.length > 0 || activeJobs.length > 0) && (

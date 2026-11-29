@@ -63,6 +63,15 @@ def _task_publishing_queue():
         logger.error("[scheduler] publishing_queue hatası: %s", e, exc_info=True)
 
 
+def _task_topic_suggestions():
+    """Her sabah günün konu önerilerini hazırla — üretim kullanıcı onayını bekler."""
+    try:
+        from app.modules.automation.topic_planner import generate_suggestions
+        generate_suggestions()
+    except Exception as e:
+        logger.error("[scheduler] konu önerisi hatası: %s", e, exc_info=True)
+
+
 def start_scheduler():
     _scheduler.add_job(task_daily_brief, CronTrigger(hour=8, minute=0), id="daily_brief", replace_existing=True)
     _scheduler.add_job(task_followup_check, CronTrigger(hour=9, minute=0), id="followup_check", replace_existing=True)
@@ -86,6 +95,12 @@ def start_scheduler():
         "interval",
         minutes=15,
         id="publishing_queue",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _task_topic_suggestions,
+        CronTrigger(hour=8, minute=30, timezone="Europe/Istanbul"),
+        id="topic_suggestions_daily",
         replace_existing=True,
     )
     if not _scheduler.running:

@@ -175,6 +175,7 @@ def process_incoming_dm(
     message_id: str,
     timestamp: int,
     raw_payload: dict,
+    auto_reply: bool = True,
 ) -> None:
     """Gelen Instagram DM'i işle, cevap ver, DB'ye kaydet."""
     own_id = settings.INSTAGRAM_BUSINESS_ACCOUNT_ID
@@ -198,6 +199,12 @@ def process_incoming_dm(
     # Konuşma durumunu al
     conv = get_or_create_conversation(sender_id)
     current_step = conv.get("current_step", "init")
+    # Her gelen mesaj konuşmayı listenin başına taşır (önceden yalnız bazı dallarda güncelleniyordu).
+    update_conversation(sender_id, {"last_message_at": datetime.now(timezone.utc).isoformat()})
+
+    # Metinsiz mesaj (fotoğraf, ses…) yalnızca kaydedilir; bot menü cevabı göndermez.
+    if not auto_reply:
+        return
 
     # Cevap belirle
     reply_text = None

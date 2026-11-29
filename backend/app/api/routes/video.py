@@ -165,6 +165,8 @@ class ApproveBody(BaseModel):
     instagram_reels: bool = True
     instagram_carousel: bool = True
     instagram_single_image: bool = False
+    facebook_video: bool = False
+    facebook_post: bool = False
 
 class RenderCallback(BaseModel):
     job_id: str
@@ -2359,7 +2361,12 @@ def _bridge_to_content_automation(job: dict) -> str:
         # generated_contents şemasında galeri alanı yok; otomasyon kartında
         # önizleme/yayın için ilk PNG ana image_url olur. Tüm dizi video_jobs'ta korunur.
         row["image_url"] = card_stills[0]
-    inserted = sb.table("generated_contents").insert(row).execute()
+    try:
+        inserted = sb.table("generated_contents").insert(row).execute()
+    except Exception:
+        # generated_by kolonu her kurulumda yok — onay bu yüzden düşmesin.
+        row.pop("generated_by", None)
+        inserted = sb.table("generated_contents").insert(row).execute()
     if not inserted.data or not inserted.data[0].get("id"):
         raise RuntimeError("generated_contents insert yanıtında id bulunamadı")
     content_id = str(inserted.data[0]["id"])
@@ -2373,14 +2380,13 @@ def _bridge_to_content_automation(job: dict) -> str:
 @router.post("/jobs/{job_id}/approve")
 def approve_job(job_id: str, body: ApproveBody = ApproveBody()):
     job = _get_job(job_id)
+    # İçerik Otomasyonu kartı yalnızca bir görünürlük kaydıdır; yazılamaması
+    # onayı ve yayın kuyruğunu engellememeli.
+    content_id = None
     try:
         content_id = _bridge_to_content_automation(job)
-    except Exception as exc:
-        logger.exception("[video] approve bridge başarısız job=%s", job_id[:8])
-        raise HTTPException(
-            status_code=502,
-            detail=f"Video onaylanamadı: İçerik Otomasyonu kuyruğuna yazılamadı ({exc})",
-        ) from exc
+    except Exception:
+        logger.exception("[video] approve bridge başarısız job=%s — yayın kuyruğuna devam", job_id[:8])
     _set_status(job_id, "approved")
     try:
         from app.modules.publishing.service import enqueue_job
@@ -2392,11 +2398,19 @@ def approve_job(job_id: str, body: ApproveBody = ApproveBody()):
             detail=f"Video onaylandı ancak yayın kuyruğuna alınamadı ({exc})",
         ) from exc
     _set_status(job_id, "queued_for_publishing")
+    # Slotu hemen ata — aksi halde kayıt zamanlayıcının bir sonraki turuna
+    # (15 dk) kadar "Slot bekliyor" görünür ve yayın başlamamış sanılır.
+    try:
+        from app.modules.publishing.service import schedule_pending
+        schedule_pending()
+    except Exception:
+        logger.exception("[video] onay sonrası slot ataması başarısız job=%s", job_id[:8])
     return {
         "message": "Video onaylandı ve yayın kuyruğuna alındı",
         "status": "queued_for_publishing",
         "content_id": content_id,
         "queue_count": len(queue_rows),
+        "queued_platforms": [r.get("platform") for r in queue_rows],
     }
 
 
