@@ -165,6 +165,8 @@ class ApproveBody(BaseModel):
     instagram_reels: bool = True
     instagram_carousel: bool = True
     instagram_single_image: bool = False
+    facebook_video: bool = False
+    facebook_post: bool = False
 
 class RenderCallback(BaseModel):
     job_id: str
@@ -2392,11 +2394,19 @@ def approve_job(job_id: str, body: ApproveBody = ApproveBody()):
             detail=f"Video onaylandı ancak yayın kuyruğuna alınamadı ({exc})",
         ) from exc
     _set_status(job_id, "queued_for_publishing")
+    # Slotu hemen ata — aksi halde kayıt zamanlayıcının bir sonraki turuna
+    # (15 dk) kadar "Slot bekliyor" görünür ve yayın başlamamış sanılır.
+    try:
+        from app.modules.publishing.service import schedule_pending
+        schedule_pending()
+    except Exception:
+        logger.exception("[video] onay sonrası slot ataması başarısız job=%s", job_id[:8])
     return {
         "message": "Video onaylandı ve yayın kuyruğuna alındı",
         "status": "queued_for_publishing",
         "content_id": content_id,
         "queue_count": len(queue_rows),
+        "queued_platforms": [r.get("platform") for r in queue_rows],
     }
 
 

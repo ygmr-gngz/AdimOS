@@ -58,6 +58,20 @@ export interface PublishSelections {
   instagram_reels: boolean
   instagram_carousel: boolean
   instagram_single_image: boolean
+  facebook_video: boolean
+  facebook_post: boolean
+}
+
+export interface TopicSuggestion {
+  id: string
+  type: string
+  title: string
+  topic: string
+  lesson_name?: string | null
+  format: string
+  reason?: string | null
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: string
 }
 
 export interface VideoJob {
@@ -178,8 +192,27 @@ const videoService = {
     return data
   },
 
-  async approveJob(id: string, selections: PublishSelections): Promise<void> {
-    await apiClient.post(`/video/jobs/${id}/approve`, selections)
+  async approveJob(id: string, selections: PublishSelections): Promise<{ queued_platforms?: string[] }> {
+    const { data } = await apiClient.post(`/video/jobs/${id}/approve`, selections)
+    return data
+  },
+
+  async listSuggestions(): Promise<TopicSuggestion[]> {
+    const { data } = await apiClient.get('/automation/suggestions', { params: { status: 'pending' } })
+    return data
+  },
+
+  async generateSuggestions(): Promise<number> {
+    const { data } = await apiClient.post('/automation/suggestions/generate')
+    return (data?.created ?? []).length
+  },
+
+  async approveSuggestion(id: string): Promise<void> {
+    await apiClient.post(`/automation/suggestions/${id}/approve`)
+  },
+
+  async rejectSuggestion(id: string): Promise<void> {
+    await apiClient.post(`/automation/suggestions/${id}/reject`)
   },
 
   async rejectJob(id: string, reason?: string): Promise<void> {

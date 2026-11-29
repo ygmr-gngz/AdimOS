@@ -24,6 +24,10 @@ def _targets(job: dict, selections: dict[str, bool]) -> list[dict]:
         rows.append({"platform": "instagram_post", "content_type": "carousel", "asset_urls": package["card_stills"]})
     if selections.get("instagram_single_image") and package.get("summary_post"):
         rows.append({"platform": "instagram_post", "content_type": "single_image", "asset_urls": [package["summary_post"]]})
+    if selections.get("facebook_video") and job.get("video_url"):
+        rows.append({"platform": "facebook_video", "content_type": "video", "asset_urls": [job["video_url"]]})
+    if selections.get("facebook_post") and package.get("card_stills"):
+        rows.append({"platform": "facebook_post", "content_type": "carousel", "asset_urls": package["card_stills"]})
     return rows
 
 
@@ -38,10 +42,25 @@ def enqueue_job(job: dict, selections: dict[str, bool]) -> list[dict]:
         "publish_package": job.get("publish_package") or {},
         "status": "pending",
     } for row in rows]
-    result = sb.table("publishing_queue").upsert(
-        payload, on_conflict="job_id,platform,content_type"
-    ).execute()
-    return result.data or []
+    # Facebook satırları ayrı yazılır: 020 migration'ı uygulanmamışsa platform
+    # kısıtı yalnız onları reddeder, YouTube/Instagram kuyruğu etkilenmez.
+    core = [r for r in payload if not r["platform"].startswith("facebook")]
+    facebook = [r for r in payload if r["platform"].startswith("facebook")]
+    saved: list[dict] = []
+    if core:
+        saved += sb.table("publishing_queue").upsert(
+            core, on_conflict="job_id,platform,content_type"
+        ).execute().data or []
+    if facebook:
+        try:
+            saved += sb.table("publishing_queue").upsert(
+                facebook, on_conflict="job_id,platform,content_type"
+            ).execute().data or []
+        except Exception as exc:
+            if not core:
+                raise
+            logger.error("[publishing] Facebook kuyruğa alınamadı (020 migration uygulandı mı?): %s", exc)
+    return saved
 
 
 def next_slot(now: datetime, platform_rows: list[dict]) -> datetime:
@@ -81,6 +100,8 @@ def schedule_pending(now: datetime | None = None) -> int:
 def _publish(row: dict) -> str:
     if row["platform"] == "youtube":
         from app.integrations.youtube.publisher import publish_queue_item
+    elif row["platform"].startswith("facebook"):
+        from app.integrations.facebook.publisher import publish_queue_item
     else:
         from app.integrations.instagram.publisher import publish_queue_item
     return publish_queue_item(row)
@@ -96,24 +117,55 @@ def process_due(now: datetime | None = None) -> int:
     )
     processed = 0
     for row in due:
-        claimed = sb.table("publishing_queue").update({"status": "publishing"}).eq("id", row["id"]).eq("status", "scheduled").execute().data or []
-        if not claimed:
-            continue
-        try:
-            external_id = _publish(row)
-            sb.table("publishing_queue").update({
-                "status": "published", "external_id": external_id,
-                "published_at": now.isoformat(), "last_error": None,
-            }).eq("id", row["id"]).execute()
-        except Exception as exc:
-            attempts = int(row.get("attempt_count") or 0) + 1
-            status = "failed" if attempts >= 3 else "scheduled"
-            sb.table("publishing_queue").update({
-                "status": status,
-                "attempt_count": attempts,
-                "last_error": str(exc)[:1000],
-                "scheduled_at": (now + timedelta(minutes=15)).isoformat(),
-            }).eq("id", row["id"]).execute()
-            logger.error("[publishing] id=%s deneme=%d/3 hata=%s", row["id"], attempts, exc)
-        processed += 1
+        if _process_row(sb, row, now, from_status="scheduled") is not None:
+            processed += 1
     return processed
+
+
+def _process_row(sb, row: dict, now: datetime, from_status: str) -> dict | None:
+    """Satırı sahiplenir ve yayınlar. Başka bir işçi aldıysa None döner."""
+    claimed = sb.table("publishing_queue").update({"status": "publishing"}).eq("id", row["id"]).eq("status", from_status).execute().data or []
+    if not claimed:
+        return None
+    try:
+        external_id = _publish(row)
+        update = {
+            "status": "published", "external_id": external_id,
+            "published_at": now.isoformat(), "last_error": None,
+        }
+    except Exception as exc:
+        attempts = int(row.get("attempt_count") or 0) + 1
+        update = {
+            "status": "failed" if attempts >= 3 else "scheduled",
+            "attempt_count": attempts,
+            "last_error": str(exc)[:1000],
+            "scheduled_at": (now + timedelta(minutes=15)).isoformat(),
+        }
+        logger.error("[publishing] id=%s deneme=%d/3 hata=%s", row["id"], attempts, exc)
+    result = sb.table("publishing_queue").update(update).eq("id", row["id"]).execute().data or []
+    return result[0] if result else {**row, **update}
+
+
+def publish_now(row_id: str) -> dict:
+    """Slotu beklemeden hemen yayınlar; hatalı satırı da yeniden dener."""
+    sb = get_supabase_client()
+    rows = sb.table("publishing_queue").select("*").eq("id", row_id).execute().data or []
+    if not rows:
+        raise LookupError("Kuyruk kaydı bulunamadı")
+    row = rows[0]
+    if row["status"] not in ("pending", "scheduled", "failed"):
+        raise ValueError(f"Bu kayıt şu an yayınlanamaz (durum: {row['status']})")
+    if row["status"] == "failed":
+        row["attempt_count"] = 0
+    result = _process_row(sb, row, datetime.now(timezone.utc), from_status=row["status"])
+    if result is None:
+        raise ValueError("Kayıt başka bir işlem tarafından alındı")
+    return result
+
+
+def cancel(row_id: str) -> dict:
+    sb = get_supabase_client()
+    result = sb.table("publishing_queue").update({"status": "cancelled"}).eq("id", row_id).in_("status", ["pending", "scheduled", "failed"]).execute().data or []
+    if not result:
+        raise ValueError("Kayıt iptal edilemedi (yayınlanmış ya da yayınlanıyor olabilir)")
+    return result[0]

@@ -205,3 +205,25 @@ Instagram DM yanıtı yalnızca kullanıcının mesajından sonraki 24 saat içi
 - Remotion: TypeScript build geçti, 8 composition.
 - Widget: build geçti, 4.606 byte raw / 2.063 byte gzip.
 - Git commit/push yapılmadı.
+
+## FAZ 7 — Facebook yayını, hemen yayınla, otomatik konu önerisi
+
+### Kurulum
+
+1. Supabase SQL Editor'de `backend/migrations/020_facebook_and_topic_suggestions.sql` çalıştırılmalı
+   (016 önceden uygulanmış olmalı).
+2. Railway ortam değişkenleri: `FACEBOOK_PAGE_ID` ve `FACEBOOK_PAGE_ACCESS_TOKEN`
+   (`pages_manage_posts` izinli Sayfa tokenı; Instagram Login tokenı Sayfaya yazamaz).
+
+### Davranış
+
+- Video onayında Facebook Video / Facebook Gönderi seçilebilir; kuyruk satırları
+  `facebook_video` / `facebook_post` platformlarıyla yazılır.
+- Onay anında slot hemen atanır; `/publishing` sayfasında "Şimdi yayınla",
+  "Tekrar dene" ve "İptal" düğmeleri vardır.
+- Sistem her sabah 08:30'da (TRT) 3 konu önerir (SGS'de en çok soru çıkan konular +
+  motivasyon bankası; son 30 günde kullanılanlar hariç). Video Prodüksiyon
+  sayfasındaki "Önerilen Konular" panelinden onaylanan konu için video üretimi başlar;
+  video hazır olunca yayın için ayrıca onay istenir.
+- İçerik Otomasyonu sayfasındaki "Onayla" yalnızca durumu değiştirir; yayın kuyruğuna
+  yalnızca Video Prodüksiyon sayfasındaki onay yazar.

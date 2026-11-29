@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import TopicSuggestions from '@/components/video/TopicSuggestions'
 import AppShell from '@/components/layout/AppShell'
 import Button from '@/components/ui/Button'
 import toast from 'react-hot-toast'
@@ -402,6 +403,8 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
     instagram_reels: !!job.video_url,
     instagram_carousel: !!job.publish_package?.card_stills?.length,
     instagram_single_image: false,
+    facebook_video: !!job.video_url,
+    facebook_post: false,
   })
 
   const handleRegenScene = async (scene: VideoScene) => {
@@ -620,6 +623,8 @@ function PreviewModal({ job, onClose, onApprove, onReject }: {
                     ['instagram_reels', 'Instagram Reels', !!job.video_url],
                     ['instagram_carousel', 'Instagram Carousel', !!job.publish_package?.card_stills?.length],
                     ['instagram_single_image', 'Instagram Tek Görsel', !!job.publish_package?.summary_post],
+                    ['facebook_video', 'Facebook Video', !!job.video_url],
+                    ['facebook_post', 'Facebook Gönderi', !!job.publish_package?.card_stills?.length],
                   ] as const).map(([key, label, available]) => (
                     <label key={key} style={{ fontSize: 12, color: available ? '#334155' : '#94a3b8' }}>
                       <input
@@ -1428,12 +1433,21 @@ export default function VideoPage() {
 
   const handleApprove = async (job: VideoJob, selections: PublishSelections) => {
     try {
-      await videoService.approveJob(job.id, selections)
+      const result = await videoService.approveJob(job.id, selections)
+      const queued = result.queued_platforms ?? []
+      const facebookMissing = (selections.facebook_video || selections.facebook_post)
+        && result.queued_platforms !== undefined && !queued.some(p => p.startsWith('facebook'))
+      if (facebookMissing) {
+        toast.error('Facebook kuyruğa alınamadı — veritabanı güncellemesi (020) uygulanmamış olabilir', { duration: 8000 })
+      }
       toast.success('İçerik onaylandı — yayın kuyruğuna alındı')
       setPreviewJob(null)
       loadJobs()
-      setTimeout(() => router.push('/automation'), 1500)
-    } catch { toast.error('Onaylama başarısız') }
+      setTimeout(() => router.push('/publishing'), 1500)
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      toast.error(typeof detail === 'string' ? detail : 'Onaylama başarısız', { duration: 8000 })
+    }
   }
 
   const handleReject = async (job: VideoJob) => {
@@ -1478,6 +1492,8 @@ export default function VideoPage() {
             <Plus size={16} /> Yeni Video Görevi
           </Button>
         </div>
+
+        <TopicSuggestions onApproved={loadJobs} />
 
         {/* Özet kartlar */}
         {(pendingReview.length > 0 || activeJobs.length > 0) && (
