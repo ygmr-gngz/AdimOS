@@ -8,6 +8,7 @@
  *
  * Font fallback zinciri matematik sembolleri için Noto Sans kullanır.
  */
+import type { CSSProperties } from 'react'
 import { interpolate, useCurrentFrame, useVideoConfig, Audio, staticFile } from 'remotion'
 import { Scene, BrandConfig, ChalkboardStep } from '../types'
 import { LESSON_PALETTE as L } from '../brand'
@@ -224,13 +225,75 @@ function QuestionPanel({ scene, brand, fadeIn }: {
   )
 }
 
+// ── Yerleşim sabitleri ───────────────────────────────────────
+// Alt bilgi barı (sık hata / ipucu / cevap) için yer baştan ayrılır: bar
+// sonradan belirdiğinde tahta küçülüp içerik aşağı kaymaz, cevap da
+// composition'ın sosyal footer'ının (40px) altında kalmaz.
+const FOOTER_H = 40
+const BAR_H = 84
+const ROW_MARGIN_TOP = 58
+const ROW_MARGIN_X = 60
+const ROW_BORDER = 7
+const BOARD_BORDER = 9
+const BOARD_PAD_TOP = 48
+const BOARD_PAD_BOTTOM = 36
+const BOARD_PAD_X = 46
+const BOARD_HEADING_H = 84   // "ÇÖZÜM" başlığı + alt boşluk
+const STEP_GAP = 18
+
+function rowMarginBottom(hasBar: boolean): number {
+  return hasBar ? FOOTER_H + BAR_H + 14 : 42
+}
+
+function stepFontSize(step: ChalkboardStep, isActive: boolean): number {
+  return step.board_text.length > 42 ? (isActive ? 34 : 30) : (isActive ? 46 : 39)
+}
+
+/** Bir adımın tahtada kaplayacağı yükseklik (aktif = en büyük hâliyle, temkinli tahmin). */
+function estimateStepHeight(step: ChalkboardStep, textWidth: number): number {
+  const size = stepFontSize(step, true)
+  const charsPerLine = Math.max(8, Math.floor(textWidth / (size * 0.6)))
+  const lines = Math.max(1, Math.ceil(step.board_text.length / charsPerLine))
+  let h = lines * size * 1.4 + 5
+  if (step.step_type && step.step_type !== 'solve') h += 18
+  if (step.step_type === 'verification') h += 8
+  if (step.annotation) {
+    const annLines = Math.max(1, Math.ceil(step.annotation.length / Math.floor(textWidth / 7)))
+    h += annLines * 13 * 1.55 + 6
+  }
+  return h
+}
+
+/** Adımları tahtaya sığan sayfalara böler; tahta dolunca yeni sayfadan devam edilir. */
+export function paginateSteps(steps: ChalkboardStep[], textWidth: number, maxHeight: number): number[][] {
+  const pages: number[][] = []
+  let current: number[] = []
+  let used = 0
+  steps.forEach((step, i) => {
+    const h = estimateStepHeight(step, textWidth)
+    const next = current.length ? used + STEP_GAP + h : h
+    if (current.length && next > maxHeight) {
+      pages.push(current)
+      current = [i]
+      used = h
+    } else {
+      current.push(i)
+      used = next
+    }
+  })
+  if (current.length) pages.push(current)
+  return pages
+}
+
 // ── Sağ panel: tahta ─────────────────────────────────────────
-function ChalkboardPanel({ steps, frame, totalFrames, brand }: {
+function ChalkboardPanel({ steps, frame, totalFrames, brand, hasBar }: {
   steps: ChalkboardStep[]
   frame: number
   totalFrames: number
   brand: BrandConfig
+  hasBar: boolean
 }) {
+  const { width: videoWidth, height: videoHeight } = useVideoConfig()
   // "Solve" ve diğer normal adımlar — common_mistake/exam_tip/answer hariç
   const boardSteps = steps.filter(
     s => s.step_type !== 'common_mistake' && s.step_type !== 'exam_tip' && s.step_type !== 'answer',
@@ -243,12 +306,26 @@ function ChalkboardPanel({ steps, frame, totalFrames, brand }: {
   const revealFrame  = (i: number) => Math.floor((i / N) * usableFrames)
   const nextReveal   = (i: number) => i < N - 1 ? revealFrame(i + 1) : usableFrames
 
+  // Tahtanın gerçek iç ölçüleri → adımlar sayfalara bölünür
+  const rowInnerH = videoHeight - ROW_MARGIN_TOP - rowMarginBottom(hasBar) - ROW_BORDER * 2
+  const boardH = rowInnerH - 80
+  const stepsAreaH = boardH - BOARD_BORDER * 2 - BOARD_PAD_TOP - BOARD_PAD_BOTTOM - BOARD_HEADING_H
+  const rowInnerW = videoWidth - ROW_MARGIN_X * 2 - ROW_BORDER * 2
+  const textWidth = rowInnerW * 0.44 - 34 - BOARD_BORDER * 2 - BOARD_PAD_X * 2 - 17
+  const pages = paginateSteps(boardSteps, textWidth, stepsAreaH)
+
+  // Ekrandaki sayfa = en son açılan adımın sayfası
+  let activeIndex = 0
+  for (let i = 0; i < N; i++) if (frame >= revealFrame(i)) activeIndex = i
+  const pageIndex = Math.max(0, pages.findIndex(page => page.includes(activeIndex)))
+  const visible = new Set(pages[pageIndex] ?? [])
+
   return (
     <div style={{
       width: '44%', height: 'calc(100% - 80px)',
       background: '#FDFDFB',
       display: 'flex', flexDirection: 'column',
-      padding: '48px 46px 36px',
+      padding: `${BOARD_PAD_TOP}px ${BOARD_PAD_X}px ${BOARD_PAD_BOTTOM}px`,
       margin: '40px 34px 40px 0',
       border: '9px solid #111111', borderRadius: 30,
       position: 'relative', zIndex: 2, boxSizing: 'border-box',
@@ -264,11 +341,20 @@ function ChalkboardPanel({ steps, frame, totalFrames, brand }: {
         }}>
           Çözüm
         </span>
+        {pages.length > 1 && (
+          <span style={{
+            marginLeft: 'auto', fontSize: 20, fontWeight: 800, color: L.MID,
+            fontFamily: 'Lato', letterSpacing: 1,
+          }}>
+            {pageIndex + 1} / {pages.length}
+          </span>
+        )}
       </div>
 
-      {/* Adımlar */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 18, flex: 1 }}>
+      {/* Adımlar — yalnız geçerli sayfa; tahta dolunca temiz sayfadan devam eder */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: STEP_GAP, flex: 1, overflow: 'hidden' }}>
         {boardSteps.map((step, i) => {
+          if (!visible.has(i)) return null
           const rf = revealFrame(i)
           const nr = nextReveal(i)
           const opacity = interpolate(frame, [rf, rf + 18], [0, 1], { extrapolateRight: 'clamp' })
@@ -315,7 +401,7 @@ function ChalkboardPanel({ steps, frame, totalFrames, brand }: {
 
                   {/* Tahta metni */}
                   <div style={{
-                    fontSize: step.board_text.length > 42 ? (isActive ? 34 : 30) : (isActive ? 46 : 39),
+                    fontSize: stepFontSize(step, isActive),
                     fontFamily: MATH_FONT,
                     fontWeight: isActive ? 700 : 600,
                     color: isActive ? color : (isPast ? L.MID : color),
@@ -378,6 +464,10 @@ export function ChalkboardSolutionScene({ scene, brand }: Props) {
   const showMistake = !!scene.common_mistake && frame >= Math.floor(totalFrames * 0.70)
   const showTip     = !!scene.exam_tip       && frame >= Math.floor(totalFrames * 0.82)
   const showAnswer  = !!scene.answer         && frame >= Math.floor(totalFrames * 0.90)
+  const hasBar      = !!(scene.common_mistake || scene.exam_tip || scene.answer)
+  const clamp2: CSSProperties = {
+    display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+  }
 
   return (
     <div style={{
@@ -401,20 +491,21 @@ export function ChalkboardSolutionScene({ scene, brand }: Props) {
       {/* Ana satır: sol + sağ panel */}
       <div style={{
         display: 'flex', flex: 1, overflow: 'hidden',
-        margin: '58px 60px 42px', background: '#FDFDFB',
-        border: '7px solid #0B2A4A', borderRadius: 28,
+        margin: `${ROW_MARGIN_TOP}px ${ROW_MARGIN_X}px ${rowMarginBottom(hasBar)}px`, background: '#FDFDFB',
+        border: `${ROW_BORDER}px solid #0B2A4A`, borderRadius: 28,
       }}>
         <QuestionPanel scene={scene} brand={brand} fadeIn={fadeIn} />
-        <ChalkboardPanel steps={steps} frame={frame} totalFrames={totalFrames} brand={brand} />
+        <ChalkboardPanel steps={steps} frame={frame} totalFrames={totalFrames} brand={brand} hasBar={hasBar} />
       </div>
 
       {/* Alt bilgi barı — common_mistake / exam_tip / answer */}
       {(showMistake || showTip || showAnswer) && (
         <div style={{
-          borderTop: `1px solid ${L.BORDER}`,
-          padding: '14px 40px',
-          display: 'flex', gap: 16, alignItems: 'center',
-          background: L.BG, zIndex: 5, minHeight: 72,
+          position: 'absolute', left: ROW_MARGIN_X, right: ROW_MARGIN_X,
+          bottom: FOOTER_H + 6, height: BAR_H, boxSizing: 'border-box',
+          padding: '0 8px',
+          display: 'flex', gap: 20, alignItems: 'center',
+          zIndex: 5, overflow: 'hidden',
         }}>
           {showMistake && (
             <div style={{
@@ -424,7 +515,7 @@ export function ChalkboardSolutionScene({ scene, brand }: Props) {
               <span style={{ fontSize: 16 }}>⚠️</span>
               <span style={{
                 fontSize: 22, color: L.RED, fontFamily: 'Lato',
-                fontWeight: 700, lineHeight: 1.45,
+                fontWeight: 700, lineHeight: 1.3, ...clamp2,
               }}>
                 {scene.common_mistake}
               </span>
@@ -438,7 +529,7 @@ export function ChalkboardSolutionScene({ scene, brand }: Props) {
               <span style={{ fontSize: 16 }}>💡</span>
               <span style={{
                 fontSize: 22, color: L.AMBER, fontFamily: 'Lato',
-                fontWeight: 700, lineHeight: 1.45,
+                fontWeight: 700, lineHeight: 1.3, ...clamp2,
               }}>
                 {scene.exam_tip}
               </span>
@@ -448,7 +539,8 @@ export function ChalkboardSolutionScene({ scene, brand }: Props) {
             <div style={{
               display: 'flex', alignItems: 'center', gap: 12,
               background: L.GREEN_BG, border: `2px solid ${L.GREEN}`,
-              borderRadius: 10, padding: '8px 20px',
+              borderRadius: 10, padding: '8px 20px', flexShrink: 0, maxWidth: '55%',
+              marginLeft: 'auto',
               opacity: answerIn, transform: `scale(${0.92 + 0.08 * answerIn})`,
             }}>
               <span style={{ fontSize: 14 }}>✅</span>
