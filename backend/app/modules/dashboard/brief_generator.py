@@ -12,20 +12,23 @@ _client = OpenAI(api_key=settings.OPENAI_API_KEY)
 logger = logging.getLogger(__name__)
 
 
-def _safe(fn):
+def _safe(fn, label: str, errors: list[str]):
     try:
         return fn()
-    except Exception:
+    except Exception as e:
+        logger.warning(f"[ceo] veri alınamadı ({label}): {e}")
+        errors.append(label)
         return []
 
 
 def generate_daily_brief() -> dict:
     today = date.today().strftime("%d.%m.%Y")
 
-    leads     = _safe(get_leads)
-    students  = _safe(get_students)
-    documents = _safe(get_documents)
-    contents  = _safe(list_contents)
+    errors: list[str] = []
+    leads     = _safe(get_leads, "leads", errors)
+    students  = _safe(get_students, "students", errors)
+    documents = _safe(get_documents, "documents", errors)
+    contents  = _safe(list_contents, "contents", errors)
 
     new_leads      = [l for l in leads if l.get("status") == "new"]
     followup_leads = [l for l in leads if l.get("status") == "contacted"]
@@ -43,13 +46,16 @@ def generate_daily_brief() -> dict:
         type_counts[t] = type_counts.get(t, 0) + 1
 
     content_summary = (
+        "VERİ ALINAMADI (sorgu hatası)" if "contents" in errors else
         ", ".join(f"{v} {k}" for k, v in type_counts.items())
         if type_counts else "henüz içerik yok"
     )
 
     # Agent durumları (metin özeti)
+    failed_names = ", ".join(d.get("file_name") or "adsız" for d in failed_docs[:5])
     k_status = (
-        f"HATA ({failed_docs} hatalı belge)" if failed_docs else
+        "VERİ ALINAMADI (sorgu hatası)" if "documents" in errors else
+        f"HATA ({len(failed_docs)} hatalı belge: {failed_names})" if failed_docs else
         f"İŞLENİYOR ({len(processing_docs)} belge sırada)" if processing_docs else
         f"HAZIR ({len(indexed_docs)} belge indekslenmiş)"
     )
@@ -58,7 +64,10 @@ def generate_daily_brief() -> dict:
         f"UYARI ({error_cnt} hatalı içerik)" if error_cnt else
         "HAZIR"
     )
-    c_status = f"{len(new_leads)} yeni · {len(followup_leads)} takipte · toplam {len(leads)}"
+    c_status = (
+        "VERİ ALINAMADI (sorgu hatası)" if "leads" in errors else
+        f"{len(new_leads)} yeni · {len(followup_leads)} takipte · toplam {len(leads)}"
+    )
 
     prompt = f"""Sen Adım Müşavir AI işletim sistemi CEO Agentısın. Bugün {today} tarihli günlük özeti hazırla.
 
@@ -109,7 +118,7 @@ Türkçe yaz. Yönetici özeti tarzında, net ve kısa. Her bölüm 2-3 cümle."
         content_text = f"""## Günlük CEO Özeti — {today}
 
 ### 👥 CRM Agent
-{len(new_leads)} yeni lead, {len(followup_leads)} takip bekliyor, toplam {len(leads)} lead.
+{c_status}
 
 ### 🧠 Knowledge Agent
 {k_status}

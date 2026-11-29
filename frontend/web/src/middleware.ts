@@ -1,7 +1,15 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+// Dış sitelere gömülen chatbot: ziyaretçiler oturumsuz erişebilmeli.
+const PUBLIC_PATHS = ['/widget', '/embed.js']
+
 export async function middleware(request: NextRequest) {
+  const path = request.nextUrl.pathname
+  if (PUBLIC_PATHS.some((p) => path === p || path.startsWith(p + '/'))) {
+    return NextResponse.next({ request })
+  }
+
   let supabaseResponse = NextResponse.next({ request })
 
   const supabase = createServerClient(
